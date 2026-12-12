@@ -369,8 +369,22 @@ async function pollServer() {
   const headers = {};
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
 
+  let routerModelId = "";
   try {
-    const slotsResp = await fetch(`${baseUrl}/slots`, { cache: "no-store", headers });
+    let slotsResp = await fetch(`${baseUrl}/slots`, { cache: "no-store", headers });
+    if (!slotsResp.ok) {
+      // Router multi-model (llamAmpere): /slots senza ?model= risponde 400.
+      // Recupera il modello caricato da /v1/models e riprova con ?model=<id>.
+      const probeResp = await fetch(`${baseUrl}/v1/models`, { cache: "no-store", headers });
+      if (probeResp.ok) {
+        const probe = await probeResp.json();
+        const loaded = (probe?.data || []).find((m) => m.status && m.status.value === "loaded");
+        if (loaded) {
+          routerModelId = loaded.id;
+          slotsResp = await fetch(`${baseUrl}/slots?model=${encodeURIComponent(loaded.id)}`, { cache: "no-store", headers });
+        }
+      }
+    }
     if (!slotsResp.ok) throw new Error(`HTTP ${slotsResp.status}`);
 
     const slots = await slotsResp.json();
@@ -379,13 +393,15 @@ async function pollServer() {
     setText("loaded", `Online (Port ${portLabel})`);
     $("model-state").className = "value loaded";
 
-    // Model name from the always-on OpenAI endpoint; no --props needed.
+    // Model name: prefer the loaded one (router), else first from /v1/models.
     let modelName = `${baseUrl}/v1`;
     try {
       const modelsResp = await fetch(`${baseUrl}/v1/models`, { cache: "no-store", headers });
       if (modelsResp.ok) {
         const models = await modelsResp.json();
-        modelName = models?.data?.[0]?.id || modelName;
+        const arr = models?.data || [];
+        const loadedM = arr.find((m) => m.status && m.status.value === "loaded");
+        modelName = loadedM?.id || arr[0]?.id || modelName;
       }
     } catch (_) {
       // Model name is optional; keep the base URL fallback.

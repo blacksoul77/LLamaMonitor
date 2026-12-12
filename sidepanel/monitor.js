@@ -410,8 +410,22 @@ async function pollServer() {
     headers["Authorization"] = `Bearer ${apiKey}`;
   }
 
+  let routerModelId = "";
   try {
-    const slotsResp = await fetch(`${baseUrl}/slots`, { cache: "no-store", headers });
+    let slotsResp = await fetch(`${baseUrl}/slots`, { cache: "no-store", headers });
+    if (!slotsResp.ok) {
+      // Router multi-model (llamAmpere): /slots senza ?model= risponde 400.
+      // Recupera il modello caricato da /v1/models e riprova con ?model=<id>.
+      const probeResp = await fetch(`${baseUrl}/v1/models`, { cache: "no-store", headers });
+      if (probeResp.ok) {
+        const probe = await probeResp.json();
+        const loaded = (probe?.data || []).find((m) => m.status && m.status.value === "loaded");
+        if (loaded) {
+          routerModelId = loaded.id;
+          slotsResp = await fetch(`${baseUrl}/slots?model=${encodeURIComponent(loaded.id)}`, { cache: "no-store", headers });
+        }
+      }
+    }
     if (!slotsResp.ok) throw new Error(`HTTP ${slotsResp.status}`);
 
     const slots = await slotsResp.json();
@@ -427,9 +441,12 @@ async function pollServer() {
     renderEmptySlots();
   }
 
-  // Query Prometheus metrics if available
+  // Query Prometheus metrics if available (router: richiede ?model=<caricato>)
   try {
-    const metResp = await fetch(`${baseUrl}/metrics`, { cache: "no-store", headers });
+    let metResp = await fetch(`${baseUrl}/metrics`, { cache: "no-store", headers });
+    if (!metResp.ok && routerModelId) {
+      metResp = await fetch(`${baseUrl}/metrics?model=${encodeURIComponent(routerModelId)}`, { cache: "no-store", headers });
+    }
     if (metResp.ok) {
       const text = await metResp.text();
       parsePrometheusMetrics(text);
